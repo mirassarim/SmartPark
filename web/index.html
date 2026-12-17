@@ -1,59 +1,59 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SmartPark — управление парковкой</title>
+  <title>SmartPark — Parking dashboard</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/dashboard.js" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="brand"><span aria-hidden="true" class="mark">P</span><span>SmartPark</span></div>
-    <div class="top-links"><span id="connection" role="status">Подключение…</span><a href="/docs">API ↗</a></div>
+    <div class="top-links"><span id="connection" role="status">Connecting…</span><a href="/docs">API ↗</a></div>
   </header>
 
   <main>
     <section class="intro" aria-labelledby="page-title">
-      <div><h1 id="page-title">Умная парковка</h1><p>Бронирование мест и показания датчиков в реальном времени</p></div>
+      <div><h1 id="page-title">Smart parking</h1><p>Book a spot and see live sensor updates</p></div>
       <div class="filters">
-        <label>Парковка <select id="lot"></select></label>
-        <label>Источник данных <select id="source"><option value="primary">Основная БД</option><option value="replica">Реплика</option></select></label>
+        <label>Parking lot <select id="lot"></select></label>
+        <label>Data source <select id="source"><option value="primary">Primary</option><option value="replica">Replica</option></select></label>
       </div>
     </section>
 
-    <div class="summary" aria-label="Распределение мест">
-      <div><span class="dot available"></span><span>Свободно</span><strong id="available-count">–</strong></div>
-      <div><span class="dot reserved"></span><span>Забронировано</span><strong id="reserved-count">–</strong></div>
-      <div><span class="dot occupied"></span><span>Занято</span><strong id="occupied-count">–</strong></div>
+    <div class="summary" aria-label="Spot status">
+      <div><span class="dot available"></span><span>Free</span><strong id="available-count">–</strong></div>
+      <div><span class="dot reserved"></span><span>Booked</span><strong id="reserved-count">–</strong></div>
+      <div><span class="dot occupied"></span><span>Occupied</span><strong id="occupied-count">–</strong></div>
     </div>
 
     <div class="layout">
       <section class="surface parking" aria-labelledby="map-title">
-        <div class="section-title"><h2 id="map-title">Карта мест</h2><span id="catalog-status"></span></div>
+        <div class="section-title"><h2 id="map-title">Parking map</h2><span id="catalog-status"></span></div>
         <div class="spot-grid" id="spots"></div>
       </section>
       <section class="surface controls" aria-labelledby="spot-title">
-        <h2 id="spot-title">Выберите место</h2>
-        <p id="spot-details">Нажмите на место на карте.</p>
+        <h2 id="spot-title">Choose a spot</h2>
+        <p id="spot-details">Select a spot on the map.</p>
         <fieldset id="actions" disabled>
-          <legend>Бронирование</legend>
-          <label>Длительность, сек. <input id="duration" type="number" min="5" max="900" value="120" required></label>
-          <div class="buttons"><button id="reserve" type="button">Забронировать</button><button id="cancel" type="button" class="secondary">Отменить бронь</button></div>
+          <legend>Booking</legend>
+          <label>Time in seconds <input id="duration" type="number" min="5" max="900" value="120" required></label>
+          <div class="buttons"><button id="reserve" type="button">Book spot</button><button id="cancel" type="button" class="secondary">Cancel booking</button></div>
         </fieldset>
         <fieldset id="simulator" disabled>
-          <legend>Симулятор датчика</legend>
-          <div class="buttons"><button id="arrive" type="button" class="secondary">Машина въехала</button><button id="leave" type="button" class="secondary">Машина выехала</button></div>
+          <legend>Sensor simulator</legend>
+          <div class="buttons"><button id="arrive" type="button" class="secondary">Car arrives</button><button id="leave" type="button" class="secondary">Car leaves</button></div>
         </fieldset>
         <p id="message" role="status" aria-live="polite"></p>
       </section>
     </div>
 
     <section class="surface events" aria-labelledby="events-title">
-      <div class="section-title"><h2 id="events-title">Журнал событий</h2><span>Обновление каждые 2 сек.</span></div>
-      <p id="events-status">Загрузка…</p>
+      <div class="section-title"><h2 id="events-title">Event log</h2><span>Updates every 2 seconds</span></div>
+      <p id="events-status">Loading…</p>
       <div class="table-wrap"><table id="events-table" hidden>
-        <thead><tr><th scope="col">Время</th><th scope="col">Место</th><th scope="col">Событие</th></tr></thead>
+        <thead><tr><th scope="col">Time</th><th scope="col">Spot</th><th scope="col">Event</th></tr></thead>
         <tbody id="events"></tbody>
       </table></div>
     </section>

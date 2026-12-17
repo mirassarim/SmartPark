@@ -1,75 +1,124 @@
-# SmartPark · защита проекта
+# SmartPark demo guide
 
-## Связь с критериями экзамена
+Use the [setup steps](../README.md) before the demo. Open the [dashboard](http://localhost:8000), the [diagram](SmartPark-Architecture.pdf) and PowerShell. Allow 8 to 10 minutes.
 
-| Критерий | Баллы по условию | Что показать |
+## 1. Show the system · 1 minute
+
+Run `docker compose ps -a`. Point to the API, PostgreSQL and NATS on the diagram.
+
+> SmartPark helps drivers find a free spot. A driver can book it for a short time. A sensor tells us when a car arrives or leaves. What happens if two drivers want the same spot? Let me show you.
+
+## 2. Book a spot · 2 minutes
+
+Choose **Central Parking** and a free spot such as **A-01**. Click **Book spot**, **Car arrives**, **Cancel booking** and **Car leaves**. Pause after each step. Switch **Data source** to **Replica**. Book A-02 for five seconds and watch the event log.
+
+> I cancelled the booking, but the car is still here. The spot becomes free when the car leaves. A booking can also end on its own. Here is the event in the log.
+
+To show the last five bookings, run `docker compose exec primary psql -U smartpark -d smartpark`. At the SQL prompt, enter the lines below.
+
+```sql
+\pset pager off
+SELECT lot_id, spot_id, status, hold_seconds
+FROM reservations
+ORDER BY created_at DESC
+LIMIT 5;
+```
+
+Run the query again after a change. Look for `active`, `cancelled` or `expired`. Type `\q` to return to PowerShell.
+
+## 3. Test one spot · 2 minutes
+
+Check that B-11 is free. Run the commands one at a time.
+
+```powershell
+docker compose exec api python -m scripts.load --requests 1000 --concurrency 64
+docker compose exec api python -m scripts.verify
+Get-Content -Raw docs/inspect.sql | docker compose exec -T primary psql -U smartpark -d smartpark -v ON_ERROR_STOP=1
+```
+
+Check the counts before you say the result. The load test cancels the booking at the end.
+
+> We sent 1,000 requests, up to 64 at a time. One request created a booking and got 201. The other 999 got 409 because the spot was already booked. The database locks this spot while it checks the booking. Other spots can still take bookings.
+
+Show `FOR UPDATE` in [repository.py](../app/repository.py) and `one_active_reservation_per_spot` in [01-schema.sql](../db/01-schema.sql). In the SQL output, find `streaming`, the four partitions and the table used by the query.
+
+## 4. Send a message twice · 1 minute
+
+Run `docker compose exec api python -m scripts.replay`.
+
+> A message can arrive twice. We use its ID to save it only once. We also keep messages with a wrong version in a separate table. This lets us check the problem later.
+
+## 5. Stop and restart nodes · 2 to 4 minutes
+
+Run `py -3 -m scripts.chaos` on Windows. Watch the leader change. Look for `503`, a waiting event and the final log entry. If you stop early, run `docker compose start nats1 nats2 nats3`.
+
+> We have three NATS nodes. Two must agree to save a new message. This is called a quorum. When two nodes stop, the API cannot confirm a sensor reading. We can still book a spot because PostgreSQL works. It keeps the event until the broker is ready again.
+
+For a team of two, one person can show bookings and SQL. The other can show messages and recovery. Both team members should know how a booking reaches the log.
+
+## Exam checklist
+
+| Topic | Points | What to show |
 |---|---:|---|
-| System Architecture & Foundations | 10 | Диаграмма, раздельные HTTP API и фоновые роли. Два процесса API, ограниченные пулы соединений, отдельный путь записи и чтение каталога с replica. |
-| Data Models, Query Languages, Storage & Retrieval | 15 | DDL, связи `lots → spots → reservations`, история датчиков, SQL JOIN карты, параметризованные запросы, частичный уникальный индекс и `EXPLAIN (ANALYZE, BUFFERS)`. |
-| Encoding & Data Formats | 5 | HTTP и брокер передают UTF-8 JSON. Контракты Pydantic, UUID как строки, `version: 1`, поля времени ISO 8601 с часовым поясом, JSONB для payload. |
-| Replication & Partitioning | 10 | `pg_stat_replication`, чтение с hot standby, четыре HASH-партиции, `tableoid` и план запроса. JetStream хранит поток и состояния consumers с R=3. |
-| Transactions & Consistency | 15 | Конкурентная бронь, блокировка строки, уникальный индекс, idempotency key, атомарная фиксация бизнес-изменения и записи outbox. |
-| Distributed Systems Fundamentals | 10 | Тайм-ауты и повтор, данные с отставанием на реплике, потеря и восстановление кворума, обработка опоздавших событий по версии датчика. |
-| Event-Driven Architecture | 15 | Два subject, durable pull consumers, PubAck и ACK после записи, transactional outbox, карантин и повторная доставка. |
-| Project Implementation & Functionality | 10 | Дашборд, бронь, отмена, истечение, въезд и выезд, журнал, автоматические проверки. |
-| Project Demonstration & Technical Explanation | 10 | Пройти сценарий защиты и объяснить границы гарантий по результатам проверок. |
-| **Всего** | **100** | |
+| System architecture and foundations | 10 | Two API processes, shared sets of database connections and separate workers |
+| Data models, query languages, storage and retrieval | 15 | Table links, SQL joins, query parameters, indexes and `EXPLAIN (ANALYZE, BUFFERS)` |
+| Encoding and data formats | 5 | UTF-8 JSON, Pydantic checks, UUID strings, `version: 1` and ISO 8601 times with a time zone |
+| Replication and partitioning | 10 | Replica status, four hash partitions, `tableoid` and three JetStream copies |
+| Transactions and consistency | 15 | One booking, a row lock, a unique index and the outbox |
+| Distributed systems | 10 | Timeouts, retries, late data and loss of a quorum |
+| Event-driven architecture | 15 | Two message topics, saved reading positions and message checks |
+| Working features | 10 | Book, cancel, wait for a booking to end and use the sensor |
+| Demo and technical explanation | 10 | Show the results and explain the limits |
+| **Total** | **100** | |
 
-## Данные и инварианты
+## How the data moves
 
-- `lots` хранит парковки, `spots` хранит физическое состояние места и номер последнего применённого показания. Первичный ключ места составной `(lot_id, id)`.
-- `reservations` хранит жизненный цикл брони `active → cancelled | expired`. Ограничение по времени проверяется относительно времени БД. Уникальный частичный индекс допускает одну запись со статусом `active` на место. Карта учитывает дедлайн сразу, а фоновый процесс фиксирует переход состояния и записывает событие. При новом бронировании та же проверка срока выполняется под блокировкой независимо от итерации фонового процесса.
-- `sensor_readings` содержит все уникальные обработанные показания, включая опоздавшие. Запись попадает в один раздел по `lot_id`. Первичный ключ `(lot_id, event_id)` даёт долговременную дедупликацию. Индекс `(lot_id, spot_id, received_at DESC, event_id DESC)` обслуживает последние показания одного места. Запрос по конкретной парковке позволяет PostgreSQL исключить три раздела.
-- `outbox` связывает изменения бизнес-данных и будущие события. `activity` — асинхронная проекция журнала с уникальным `event_id`. В `rejected_messages` сохраняются необрабатываемые сообщения с номером брокерной записи и причиной. Тело хранится в `bytea`, поэтому можно сохранить даже повреждённый JSON.
-- Карта выбирает статус в порядке «занято», затем «забронировано», затем «свободно». Активная бронь может сосуществовать с физической занятостью. Система не знает, чья машина заняла место.
+### Bookings
 
-## Как идут транзакции и сообщения
+A parking lot has many spots. Each spot has a key made of `lot_id` and `id`. The API starts a transaction at `READ COMMITTED`. It locks one row with `SELECT … FOR UPDATE`. It checks the database time, old bookings, the request key and the sensor state. A partial unique index allows only one `active` booking per spot.
 
-**Бронирование.** API в транзакции с уровнем `READ COMMITTED` блокирует строку места через `SELECT … FOR UPDATE`. После получения блокировки сервер получает время БД и проверяет истечение, идемпотентность, физическое состояние и наличие активной брони. Если место доступно, создаются бронь и запись outbox. Последующий запрос видит результат первой транзакции. Конкурентные изменения того же места по датчику, отмене и истечению используют блокировку той же строки. Уникальный индекс защищает инвариант дополнительно.
+The booking and its event go into the database together. If the transaction fails, both changes roll back. The event waits in a table called `outbox`. Cancelling a booking, ending it and updating a sensor all use the same spot lock.
 
-**Показание.** API валидирует входной JSON и публикует событие в `parking.sensor.v1`. Broker PubAck возвращает номер записи в потоке. `sensor_state` забирает запись durable pull consumer. В одной SQL-транзакции он блокирует место, пытается вставить показание и, если оно новое по UUID и имеет больший `sequence`, обновляет spot и пишет событие в outbox. Уникальное показание с меньшим или равным номером попадает в историю как `stale`. Время датчика не участвует в выборе итогового состояния.
+The map shows **Occupied** first, then **Booked**, then **Free**. It checks the end time even if the expiry worker is still busy. The sensor cannot tell who owns the car.
 
-**Журнал.** Relay выбирает неопубликованную строку `FOR UPDATE SKIP LOCKED`, отправляет `parking.activity.v1` и заполняет `published_at` после подтверждения брокера. У consumer `activity_log` собственная позиция чтения. Он вставляет запись с уникальным ID и отправляет ACK после записи. Между PostgreSQL и JetStream нет общей транзакции, поэтому механизмы повтора и дедупликации нужны на обеих сторонах границы.
+### Sensor readings
 
-| Момент отказа | Наблюдаемый результат |
+The API checks the JSON and sends it to `parking.sensor.v1`. JetStream replies with a message number (PubAck). The `sensor_state` worker asks for messages and locks the spot. The key `(lot_id, event_id)` stops it from saving the same reading twice.
+
+A higher `sequence` updates the spot and adds an outbox event in one transaction. A new reading with an old or equal number stays in `sensor_readings` as `stale`. This works even if the sensor clock is wrong.
+
+### Event log
+
+The relay uses `FOR UPDATE SKIP LOCKED` to pick a waiting event. Other workers can pick other rows. It sends the event to `parking.activity.v1` and sets `published_at` after the broker confirms it. The `activity_log` worker saves the event in `activity` and then sends a reply (ACK). Each worker group has its own saved position in the stream.
+
+| What can go wrong? | How does SmartPark respond? |
 |---|---|
-| Транзакция бронирования откатывается | Бронь и её outbox-запись откатываются вместе. |
-| Broker PubAck пришёл, relay упал до фиксации `published_at` | После перезапуска relay отправит запись повторно. JetStream отфильтрует тот же `Nats-Msg-Id` в 120-секундном окне. Дальше от повторного эффекта защищает уникальный ID в проекции. |
-| Consumer упал после SQL COMMIT, но до ACK | Брокер доставит запись снова. Уникальные ключи истории и журнала предотвращают второй эффект. |
-| Брокер потерял большинство | Публикация показаний перестаёт получать подтверждения. API отвечает `503`. Брони продолжают выполняться с записью в outbox. После восстановления большинства relay догоняет очередь. |
-| Replica отстаёт от primary | Карта с replica может показывать старое состояние. Проверка доступности и все записи проходят через primary. |
-| Primary недоступен | Записи и чтение, зависящие от primary, временно недоступны. SQL failover и защита от split-brain потребовали бы отдельного механизма управления. |
+| The relay stops before it marks an event as sent. | It tries again. JetStream checks `Nats-Msg-Id` for 120 seconds. Later, the unique event ID still stops a second log entry. |
+| A worker saves data but stops before ACK. | The broker sends the message again. Database keys stop duplicate rows. |
+| A message has bad JSON. | The worker saves the bytes, stream number and reason in `rejected_messages`. |
+| The replica is slow. | The map may show old data. The primary checks each new booking. |
+| The primary stops. | Writes and reads that need it stop. A person must manage the switch to another database. |
 
-### Репликация, консенсус и партиционирование
+### Copies and partitions
 
-PostgreSQL создаёт горячую реплику из физической копии `pg_basebackup`, затем передаёт WAL асинхронно. SQL-реплика допускает запаздывающие чтения. При потере primary и выборе отстающей реплики возможна потеря последних подтверждённых SQL-транзакций. Разделы SQL находятся на одном primary и реплицируются вместе с его данными. Чтобы распределить записи по серверам, потребовалось бы отдельно внедрить шардирование по парковкам и маршрутизацию запросов.
+PostgreSQL starts the replica with `pg_basebackup`. It sends changes through its write-ahead log (WAL). The primary can finish before the copy is ready. If we switch to a replica that is behind, we can lose recent changes.
 
-JetStream использует Raft. Поток `SMARTPARK` и два durable consumer настроены на три копии. Поток, consumers и metagroup имеют собственных лидеров. Повреждение или остановка одного узла оставляет большинство 2/3. После выборов новый лидер продолжает принимать записи. При потере большинства кластер избегает подтверждения неподтверждённых кворумом сообщений. Политика JetStream по fsync и независимость дисков влияют на устойчивость к полному отказу хоста. Здесь все процессы размещены на одной машине.
+PostgreSQL uses a hash of `lot_id` to put each reading in one of four parts. All four stay on the same primary. A query for one lot can skip the other three parts. An index on `(lot_id, spot_id, received_at DESC, event_id DESC)` helps find recent readings. To split lots across servers, we would also need rules to route each request to the right server.
 
-## Сценарий на 8–10 минут
+JetStream uses Raft. The `SMARTPARK` stream and both saved consumers each have three copies. The stream, each consumer and the cluster settings can have different leaders. All nodes share one computer. If it fails, every node can stop. Disk settings also affect which recent messages survive a crash.
 
-1. **1 минута — архитектура.** Открыть PDF и проследить путь команды бронирования и путь показания датчика. Показать роли и тома командой `docker compose ps -a`.
-2. **2 минуты — дашборд.** На A-01 забронировать место, симулировать въезд, отменить бронь, затем симулировать выезд. На A-02 поставить бронь на 5 секунд и открыть журнал.
-3. **2 минуты — транзакции и SQL.** Запустить `scripts.load` и объяснить ровно один HTTP `201`. Запустить `scripts.verify`, показать read replica и план SQL по `docs/inspect.sql`.
-4. **1 минута — доставка.** Запустить `scripts.replay`, показать дедупликацию при двух записях брокера с общим UUID и карантин несовместимого JSON.
-5. **2–4 минуты — сбои и восстановление.** Запустить `scripts.chaos`. Показать смену лидера, HTTP `503` после остановки второго узла, накопившийся outbox и появление записи в журнале после восстановления.
+## Short answers for the exam
 
-Для выступления вдвоём можно разделить демонстрацию на «бизнес-логика и PostgreSQL» и «JetStream, надёжность и тесты». Каждый участник должен уметь провести оба сценария и объяснить весь путь записи.
-
-## Вопросы, которые стоит отрепетировать
-
-| Вопрос | Что объяснить |
+| Question | Answer |
 |---|---|
-| Что защищает от двух броней? | Блокировка одной строки до проверки, транзакция и уникальный частичный индекс. Одинаковый UUID запроса возвращает первую запись. |
-| Почему проверять физическую занятость при каждом бронировании? | Дашборд может показывать снимок из прошлого. Сервер проверяет занятость в транзакции под блокировкой. Датчик тоже может доставлять данные с задержкой. |
-| Как доказать, что партиционирование используется? | Сравнить вывод `pg_partition_tree` и `EXPLAIN`. При фильтре `lot_id = 2` план обращается к одному дочернему разделу. |
-| Зачем outbox, если есть брокер? | При прямых независимых записях падение между SQL и публикацией теряет сообщение. В outbox запись о необходимости отправки фиксируется вместе с бизнес-транзакцией. |
-| Как обеспечить правильное состояние при нарушении порядка? | Сравнить `sequence` с сохранённой версией под блокировкой. Меньшее или равное значение попадёт в историю без изменения spot. |
-| Что хранится в JSONB, а что в колонках? | Ключи, связи, времена и статусы имеют строгие типы и индексы. Расширяемые поля сообщений и журнал хранят payload в JSONB. |
-| Где горизонтальное масштабирование даст эффект? | Больше API-воркеров увеличивают параллельный приём. Больше consumer-воркеров распределяют записи. Блокировка одного популярного места ограничивает параллелизм на этом ключе. |
-| Что изменить для эксплуатации? | Аутентификацию, TLS, выделенные узлы, лимиты и мониторинг, резервное копирование и PITR, политику хранения, управление SQL failover и многопользовательский контроль брони. |
+| Why check the spot again? | The map can be old. The API locks the spot and checks it again. Sensor data can also arrive late. |
+| What if I click twice? | With the same request key and time, I get the first booking back. A new key must pass the spot check. |
+| Why use an outbox? | The API could stop after saving a booking. The outbox keeps the event safe for the relay. |
+| Why use JSONB? | We use fixed columns for IDs, times and status. JSONB lets us store extra message fields. |
+| How can we handle more users? | Add API processes and workers. Requests for the same spot still wait for its lock. |
+| What would a public service need? | User accounts, booking owners, TLS, separate machines, backups, recovery tests, limits, monitoring and a plan for old data and database failure. |
 
-## Справочные материалы
+## Further reading
 
 - PostgreSQL. [Transaction Isolation](https://www.postgresql.org/docs/17/transaction-iso.html)
 - PostgreSQL. [Table Partitioning](https://www.postgresql.org/docs/17/ddl-partitioning.html)

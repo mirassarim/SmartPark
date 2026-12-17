@@ -3,11 +3,11 @@
 const byId = (id) => document.getElementById(id);
 const lot = byId("lot");
 const source = byId("source");
-const labels = { available: "Свободно", reserved: "Бронь", occupied: "Занято" };
+const labels = { available: "Free", reserved: "Booked", occupied: "Occupied" };
 const eventLabels = {
-  "reservation.created": "Место забронировано",
-  "reservation.cancelled": "Бронь отменена",
-  "reservation.expired": "Бронь истекла",
+  "reservation.created": "Spot booked",
+  "reservation.cancelled": "Booking cancelled",
+  "reservation.expired": "Booking expired",
 };
 const requestKeys = new Map();
 const pendingReadings = new Map();
@@ -27,7 +27,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, { ...options, signal: AbortSignal.timeout(9000) });
   const body = await response.json();
   if (!response.ok) {
-    const detail = typeof body.detail === "string" ? body.detail : "Проверьте параметры запроса.";
+    const detail = typeof body.detail === "string" ? body.detail : "Check the values and try again.";
     throw new ApiError(response.status, detail);
   }
   return body;
@@ -44,13 +44,13 @@ function renderSelection() {
   byId("simulator").disabled = busy || !spot;
   byId("reserve").disabled = spot?.state !== "available";
   byId("cancel").disabled = !spot?.reservation_id;
-  byId("spot-title").textContent = spot ? `Место ${spot.label}` : "Выберите место";
+  byId("spot-title").textContent = spot ? `Spot ${spot.label}` : "Choose a spot";
   if (!spot) {
-    byId("spot-details").textContent = "Нажмите на место на карте.";
+    byId("spot-details").textContent = "Select a spot on the map.";
     return;
   }
-  const deadline = spot.expires_at ? ` · бронь до ${new Date(spot.expires_at).toLocaleTimeString()}` : "";
-  byId("spot-details").textContent = `${labels[spot.state]} · показание №${spot.last_sensor_sequence}${deadline}`;
+  const deadline = spot.expires_at ? ` · booked until ${new Date(spot.expires_at).toLocaleTimeString()}` : "";
+  byId("spot-details").textContent = `${labels[spot.state]} · reading #${spot.last_sensor_sequence}${deadline}`;
 }
 
 function renderSpots() {
@@ -79,7 +79,7 @@ function renderEvents(events) {
     const row = document.createElement("tr");
     const label = spots.find((spot) => spot.id === event.spot_id)?.label || event.spot_id;
     const detail = event.kind === "sensor.applied"
-      ? `Датчик №${event.payload.sequence}: ${event.payload.occupied ? "занято" : "свободно"}`
+      ? `Reading #${event.payload.sequence}: ${event.payload.occupied ? "occupied" : "free"}`
       : eventLabels[event.kind] || event.kind;
     for (const value of [new Date(event.occurred_at).toLocaleTimeString(), label, detail]) {
       row.insertCell().textContent = value;
@@ -88,7 +88,7 @@ function renderEvents(events) {
   });
   byId("events").replaceChildren(...rows);
   byId("events-table").hidden = !rows.length;
-  byId("events-status").textContent = rows.length ? "" : "Событий пока нет.";
+  byId("events-status").textContent = rows.length ? "" : "No events yet.";
 }
 
 async function refresh() {
@@ -102,18 +102,18 @@ async function refresh() {
   if (version !== refreshVersion) return;
   if (catalog.status === "fulfilled") {
     spots = catalog.value.spots;
-    byId("catalog-status").textContent = catalog.value.is_replica ? "Чтение с реплики" : "Чтение с основной БД";
+    byId("catalog-status").textContent = catalog.value.is_replica ? "Reading from replica" : "Reading from primary";
   } else {
     spots = [];
-    byId("catalog-status").textContent = "Источник данных недоступен";
+    byId("catalog-status").textContent = "Data source unavailable";
   }
   renderSpots();
-  byId("connection").textContent = journal.status === "fulfilled" ? "На связи" : "Нет связи с API";
+  byId("connection").textContent = journal.status === "fulfilled" ? "Connected" : "API offline";
   if (journal.status === "fulfilled") {
     renderEvents(journal.value);
   } else {
     renderEvents([]);
-    byId("events-status").textContent = "Журнал временно недоступен.";
+    byId("events-status").textContent = "Event log unavailable. Try again later.";
   }
 }
 
@@ -127,7 +127,7 @@ async function run(action) {
   try {
     message(await action(lotId, spot));
   } catch (error) {
-    message(error instanceof ApiError ? error.message : "Связь прервалась. Повторите действие.", true);
+    message(error instanceof ApiError ? error.message : "Connection lost. Try again.", true);
   } finally {
     await refresh();
     busy = false;
@@ -157,7 +157,7 @@ byId("reserve").addEventListener("click", () => run(async (lotId, spot) => {
     });
     requestKeys.delete(scope);
     return reservation.status === "active"
-      ? `Бронь до ${new Date(reservation.expires_at).toLocaleTimeString()}.` : "Срок предыдущей брони завершён.";
+      ? `Booked until ${new Date(reservation.expires_at).toLocaleTimeString()}.` : "The previous booking has ended.";
   } catch (error) {
     if (error instanceof ApiError && error.status < 500) requestKeys.delete(scope);
     throw error;
@@ -166,7 +166,7 @@ byId("reserve").addEventListener("click", () => run(async (lotId, spot) => {
 
 byId("cancel").addEventListener("click", () => run(async (lotId, spot) => {
   const result = await api(`/api/lots/${lotId}/reservations/${spot.reservation_id}`, { method: "DELETE" });
-  return result.status === "cancelled" ? "Бронь отменена." : "Срок брони уже завершён.";
+  return result.status === "cancelled" ? "Booking cancelled." : "This booking has already ended.";
 }));
 
 async function sendReading(lotId, spot, occupied) {
@@ -188,7 +188,7 @@ async function sendReading(lotId, spot, occupied) {
     body: JSON.stringify(body),
   });
   pendingReadings.delete(scope);
-  return "Брокер принял показание. Карта обновится после обработки.";
+  return "Sensor data received. The map will update soon.";
 }
 
 byId("arrive").addEventListener("click", () => run((lotId, spot) => sendReading(lotId, spot, true)));
@@ -209,7 +209,7 @@ async function poll() {
     }
     await refresh();
   } catch {
-    byId("connection").textContent = "Нет связи с API";
+    byId("connection").textContent = "API offline";
   } finally {
     setTimeout(poll, 2000);
   }

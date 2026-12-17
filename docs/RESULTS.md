@@ -1,31 +1,31 @@
-# SmartPark · результаты проверок
+# SmartPark test results
 
-Контрольный прогон выполнен 15 декабря 2026 года. Использовались Python 3.12, два процесса Uvicorn, PostgreSQL 17.12 с одной физической hot standby и три процесса NATS Server 2.10.27 на одной машине. Сервисы запущены как локальные процессы с альтернативными портами. Файл Docker Compose проверен через `docker compose config`. Контейнерный запуск в этом окружении не выполнялся.
+We ran these tests on 15 December 2026. All services ran on one computer with local ports. We used Python 3.12, two Uvicorn processes, PostgreSQL 17.12 with one read replica and three NATS Server 2.10.27 processes. We checked the Compose file with `docker compose config`. The tests ran outside Docker.
 
-## Нагрузка
+## Load tests
 
-| Сценарий | Запросы / конкурентность | HTTP-результат | Пропускная способность | p95 |
-|---|---:|---|---:|---:|
-| Одно место, разные ключи | 100 / 32 | `201 × 1`, `409 × 99` | 703,1 запроса/с | 52,8 мс |
-| Одно место, разные ключи | 1 000 / 64 | `201 × 1`, `409 × 999` | 948,1 запроса/с | 103,6 мс |
-| Показания по восьми местам | 400 / 32 | `202 × 400` | 1 485,2 запроса/с | 37,2 мс |
+| Test | Requests | At the same time, up to | HTTP results | Requests per second | p95 |
+|---|---:|---:|---|---:|---:|
+| One spot, different keys | 100 | 32 | 1 × `201`, 99 × `409` | 703.1 | 52.8 ms |
+| One spot, different keys | 1,000 | 64 | 1 × `201`, 999 × `409` | 948.1 | 103.6 ms |
+| Sensors on eight spots | 400 | 32 | 400 × `202` | 1,485.2 | 37.2 ms |
 
-Замеры включают HTTP-обмен. Для показаний HTTP-замер завершается при подтверждении JetStream. Все 400 показаний появились в PostgreSQL за 0,512 с от начала прогона. Сценарий специально отправлял высокие номера первыми. В этом прогоне 8 записей применены, 392 сохранены как опоздавшие. Итоговое состояние каждого из восьми мест соответствовало максимальному `sequence`.
+**How to read the table.** In the second test, 95% of requests took 103.6 ms or less. This is the p95 time. Only one request booked the spot. The speed includes all conflict replies. Results can change with the computer, network and other work on the machine.
 
-В тестах бронирования большинство ответов — отказ из-за занятой брони. Значения показывают обработку конкурентных запросов на одно место. Число успешных бронирований в каждом из этих сценариев равно одному. Результаты зависят от машины, соединений и нагрузки соседних процессов.
+For sensors, we measured the time until JetStream confirmed each message over HTTP via the API. PostgreSQL had all 400 readings within 0.512 seconds of the start. We sent high sequence numbers first. Eight readings changed the map. The other 392 arrived late and stayed in the history. Each spot showed the reading with the highest number.
 
-## Корректность и восстановление
+## Other checks
 
-| Проверка | Наблюдение |
+| Test | What happened |
 |---|---|
-| 16 одновременных запросов с одним ключом | Один `201`, пятнадцать `200`, у всех один ID. Повтор с изменённой длительностью вернул `409`. |
-| Физическая занятость | API вернул `409` на бронь занятого места. Запоздавшее показание сохранилось, а состояние места осталось актуальным. |
-| Отмена и истечение | Повтор отмены сохранил состояние `cancelled`. Бронь на пять секунд истекла, событие появилось в журнале, место снова забронировалось. |
-| Дедупликация после брокера | Отдельные записи в стриме с одинаковым логическим UUID дали одну строку истории и одну строку журнала на соответствующее событие. |
-| Некорректное сообщение | Сообщение с несовместимой версией оказалось в `rejected_messages` и consumer подтвердил его обработку. |
-| Реплика PostgreSQL | Бронь стала видна на hot standby. `pg_stat_replication` показал `streaming / async`, отставание в момент замера составило 0 байт. |
-| Разделы PostgreSQL | `pg_partition_tree` показал четыре дочерние таблицы. План запроса для `lot_id = 2` использовал индекс раздела `sensor_readings_p2`. |
-| Остановка текущего лидера JetStream | После остановки `nats2` лидером потока стал `nats1`. API принял показание, и оно появилось в состоянии места. |
-| Потеря большинства | После остановки двух узлов приём показаний вернул `503`. Бронирование вернуло `201`, событие ожидало публикации в outbox. |
-| Восстановление большинства | Повтор показания с прежним UUID обработан. Отложенное событие брони появилось в журнале одной строкой. После обработки очередь outbox опустела. |
-| Дашборд | В Chromium проверены бронь, отмена, въезд, выезд, переключение на реплику и отсутствие горизонтальной прокрутки страницы при ширине 390 px. |
+| 16 requests with the same key | One got `201` and 15 got `200`. All had the same booking ID. A different time with that key gave `409`. |
+| Car in a spot | The booking request got `409`. A late reading went into the history. The map kept the latest state. |
+| Cancel and expire | A second cancel request returned `cancelled`. A five-second booking ended. We saw the event and booked the spot again. |
+| Same event sent twice | Two messages shared one event ID. We found one sensor record and one event log entry. |
+| Wrong message version | The worker saved the message in `rejected_messages` and confirmed it had handled the message. |
+| Database copy | The booking appeared on the replica. `pg_stat_replication` showed `streaming / async`. The gap was 0 bytes when we checked. |
+| Table partitions | `pg_partition_tree` showed four parts. The query for `lot_id = 2` used an index on `sensor_readings_p2`. |
+| Leader stopped | We stopped `nats2`. The new leader was `nats1`. The API accepted a reading and the spot changed. |
+| Two nodes stopped | A sensor request got `503`. A booking got `201`. Its event waited in the outbox. |
+| Nodes came back | We sent the reading again with the same UUID. The worker handled it. The booking appeared once in the log. No events were left waiting. |
+| Dashboard | In Chromium we booked and cancelled a spot, tested arrival and departure, and switched to the replica. At 390 px wide, the page fit the screen. |

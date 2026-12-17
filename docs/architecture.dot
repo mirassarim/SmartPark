@@ -1,21 +1,21 @@
 digraph SmartPark {
   graph [rankdir=TB, bgcolor="#F7FAFC", pad=0.26, nodesep=0.45, ranksep=0.55,
          splines=polyline, fontname="DejaVu Sans", fontsize=23, fontcolor="#132936",
-         label="SmartPark · архитектура и потоки данных", labelloc=t, labeljust=l];
+         label="SmartPark · Architecture and data flow", labelloc=t, labeljust=l];
   node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=11,
         margin="0.19,0.11", fillcolor="#FFFFFF", color="#B4C5CE", fontcolor="#132936"];
   edge [fontname="DejaVu Sans", fontsize=9, arrowsize=0.7, color="#526E7B", fontcolor="#294B5A"];
 
-  dashboard [label="Дашборд и симулятор датчиков", fillcolor="#E1F6F0", color="#61A696"];
-  scripts [label="Проверки и генераторы нагрузки", fillcolor="#E1F6F0", color="#61A696"];
+  dashboard [label="Dashboard and sensor simulator", fillcolor="#E1F6F0", color="#61A696"];
+  scripts [label="Checks and load tests", fillcolor="#E1F6F0", color="#61A696"];
   {rank=same; dashboard; scripts;}
 
-  api [label="HTTP API · FastAPI\n2 процесса, пулы соединений", fillcolor="#DBF0FC", color="#629EBE"];
+  api [label="HTTP API · FastAPI\n2 processes with connection pools", fillcolor="#DBF0FC", color="#629EBE"];
   dashboard -> api [label=" HTTP / JSON"];
   scripts -> api [label=" HTTP / JSON"];
 
   subgraph cluster_postgres {
-    label="Хранение · PostgreSQL";
+    label="Data storage · PostgreSQL";
     fontname="DejaVu Sans";
     fontsize=13;
     fontcolor="#132936";
@@ -23,37 +23,37 @@ digraph SmartPark {
     color="#BBCFDD";
     fillcolor="#EDF4FA";
     primary [shape=cylinder, style=filled,
-             label="PostgreSQL · primary\nspots · reservations · outbox\nsensor_readings (4 HASH-партиции)\nactivity · rejected_messages"];
-    standby [shape=cylinder, style=filled, label="PostgreSQL · hot standby\nчтение каталога"];
-    primary -> standby [label=" асинхронный WAL", penwidth=1.5, color="#4585AB"];
+             label="PostgreSQL · primary\nspots · reservations · outbox\nsensor_readings (4 hash partitions)\nactivity · rejected_messages"];
+    standby [shape=cylinder, style=filled, label="PostgreSQL · hot standby\nReads for the parking map"];
+    primary -> standby [label=" WAL updates (async)", penwidth=1.5, color="#4585AB"];
   }
-  api -> primary [label=" SQL · брони и чтение"];
+  api -> primary [label=" SQL · Bookings and reads"];
   api -> standby [label=" SQL · source=replica"];
 
   subgraph cluster_nats {
-    label="Брокер · NATS JetStream";
+    label="Message broker · NATS JetStream";
     fontname="DejaVu Sans";
     fontsize=13;
     fontcolor="#132936";
     style="rounded,filled";
     color="#ADCAC1";
     fillcolor="#E9F6F1";
-    stream [label="NATS JetStream · SMARTPARK\nфайл, R=3\nRaft: кворум 2 из 3\nnats1 · nats2 · nats3", color="#61A696"];
+    stream [label="NATS JetStream · SMARTPARK\n3 copies on disk\nRaft needs 2 of 3 nodes\nnats1 · nats2 · nats3", color="#61A696"];
   }
 
-  relay [label="Outbox relay\nпубликует события после COMMIT"];
-  sensor [label="Sensor worker\nистория + состояние + outbox"];
-  activity [label="Activity worker\nпроекция журнала"];
-  expiry [label="Expiry worker\nзакрывает истёкшие брони"];
+  relay [label="Outbox relay\nSends events after commit"];
+  sensor [label="Sensor worker\nSaves readings and updates spots"];
+  activity [label="Activity worker\nWrites the event log"];
+  expiry [label="Expiry worker\nEnds expired bookings"];
 
-  api -> stream [label=" parking.sensor.v1\n подтверждение публикации", color="#318876"];
-  primary -> relay [dir=both, label=" читает и помечает"];
-  expiry -> primary [label=" SQL · статус + outbox", constraint=false];
+  api -> stream [label=" parking.sensor.v1\n Broker confirms receipt", color="#318876"];
+  primary -> relay [dir=both, label=" Reads and marks events"];
+  expiry -> primary [label=" SQL · Status and outbox", constraint=false];
   relay -> stream [label=" parking.activity.v1", color="#318876", constraint=false];
-  stream -> sensor [label=" sensor_state · pull / ACK", color="#318876"];
-  stream -> activity [label=" activity_log · pull / ACK", color="#318876"];
-  sensor -> primary [label=" SQL · транзакция", constraint=false];
-  activity -> primary [label=" SQL · INSERT", constraint=false];
+  stream -> sensor [label=" sensor_state", color="#318876"];
+  stream -> activity [label=" activity_log", color="#318876"];
+  sensor -> primary [label="   SQL update", constraint=false];
+  activity -> primary [label="   SQL insert", constraint=false];
 
   {rank=same; api; expiry;}
   {rank=same; stream; primary;}
