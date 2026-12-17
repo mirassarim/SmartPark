@@ -1,0 +1,133 @@
+name: smartpark
+
+x-backend: &backend
+  image: smartpark-app:local
+  pull_policy: never
+  environment:
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    DATABASE_URL: postgresql://smartpark@primary:5432/smartpark
+    REPLICA_URL: postgresql://smartpark@standby:5432/smartpark
+    NATS_SERVERS: nats://nats1:4222,nats://nats2:4222,nats://nats3:4222
+
+x-nats: &nats
+  image: nats:2.10.27-alpine
+  command: ["-c", "/etc/nats/nats.conf"]
+
+x-db-vars: &db-vars
+  POSTGRES_USER: smartpark
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  POSTGRES_DB: smartpark
+  REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?Set REPLICATION_PASSWORD in .env}
+
+services:
+  primary:
+    image: postgres:17-bookworm
+    environment: *db-vars
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=8", "-c", "wal_keep_size=128MB", "-c", "timezone=UTC"]
+    volumes:
+      - primary-data:/var/lib/postgresql/data
+      - ./db/00-replication.sh:/docker-entrypoint-initdb.d/00-replication.sh:ro
+      - ./db/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "smartpark", "-d", "smartpark"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  standby:
+    image: postgres:17-bookworm
+    environment:
+      <<: *db-vars
+      PGDATA: /var/lib/postgresql/data/standby
+    entrypoint: ["/bin/sh", "/opt/standby.sh"]
+    volumes:
+      - standby-data:/var/lib/postgresql/data
+      - ./db/standby.sh:/opt/standby.sh:ro
+    depends_on:
+      primary:
+        condition: service_healthy
+
+  nats1:
+    <<: *nats
+    volumes:
+      - ./nats/nats1.conf:/etc/nats/nats.conf:ro
+      - nats1-data:/data
+    ports:
+      - "127.0.0.1:8222:8222"
+
+  nats2:
+    <<: *nats
+    volumes:
+      - ./nats/nats2.conf:/etc/nats/nats.conf:ro
+      - nats2-data:/data
+    ports:
+      - "127.0.0.1:8223:8222"
+
+  nats3:
+    <<: *nats
+    volumes:
+      - ./nats/nats3.conf:/etc/nats/nats.conf:ro
+      - nats3-data:/data
+    ports:
+      - "127.0.0.1:8224:8222"
+
+  bootstrap:
+    <<: *backend
+    command: ["python", "-m", "app.worker", "bootstrap"]
+    depends_on: [nats1, nats2, nats3]
+
+  api:
+    <<: *backend
+    build: .
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--limit-concurrency", "256", "--no-access-log"]
+    depends_on:
+      primary:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  relay:
+    <<: *backend
+    command: ["python", "-m", "app.worker", "relay"]
+    depends_on:
+      primary:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+  expiry:
+    <<: *backend
+    command: ["python", "-m", "app.worker", "expiry"]
+    depends_on:
+      primary:
+        condition: service_healthy
+
+  sensor:
+    <<: *backend
+    command: ["python", "-m", "app.worker", "sensor"]
+    depends_on:
+      primary:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+  activity:
+    <<: *backend
+    command: ["python", "-m", "app.worker", "activity"]
+    depends_on:
+      primary:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+volumes:
+  primary-data:
+  standby-data:
+  nats1-data:
+  nats2-data:
+  nats3-data:
